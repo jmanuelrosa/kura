@@ -16,7 +16,7 @@ import argparse
 import importlib
 import sys
 
-from . import errors
+from . import errors, harnesses
 from . import colors, ui
 from .__version__ import __version__
 
@@ -42,6 +42,7 @@ COMMANDS = {
     "config": "Show or change machine configuration",
     "list": "Show skills and their native harness views",
     "scout": "Recommend registered skills, agents and bundles for the current project",
+    "signals": "Show which catalog tags scout can observe, or add a rule that observes one",
     "add": "Add direct project intent or temporary global skill links",
     "remove": "Remove direct project intent or temporary global skill links",
     "sync": "Converge registry-global skills and agents across enabled harnesses",
@@ -66,6 +67,7 @@ MODULE = {
     "config": "config",
     "list": "listing",
     "scout": "scout",
+    "signals": "signals",
     "add": "add",
     "remove": "remove",
     "sync": "provision",
@@ -103,7 +105,7 @@ FAMILIES = (
     ),
     (
         "Project and catalog operations (--global does not apply)",
-        ("list", "scout", "doctor", "adopt", "restore"),
+        ("list", "scout", "signals", "doctor", "adopt", "restore"),
     ),
     (
         "Global native views (--global does not apply)",
@@ -146,6 +148,9 @@ SCOPE = {
     ),
     "scout": (
         "Requires root kura.json in cwd and recommends only project-scoped catalog artifacts."
+    ),
+    "signals": (
+        "Reads the catalog; with tags, writes signals.json at the catalog root. Touches no project or native view."
     ),
     "add": (
         "Changes direct intent in root kura.json, or temporary global views with --global."
@@ -466,6 +471,26 @@ def build_parser():
         action="store_true",
         help="Install the strong matches instead of only listing them",
     )
+    scout.add_argument(
+        "--advise",
+        nargs="?",
+        const="auto",
+        choices=("auto", *harnesses.IDS),
+        metavar="HARNESS",
+        help="Also ask an installed agent (auto, claude or pi) which candidates fit; never installed by --add",
+    )
+
+    signals = _command(sub, "signals")
+    signals.add_argument("tags", nargs="*", metavar="TAG", help="Tags the new rule emits; bare lists unobserved tags")
+    signals.add_argument("--file", action="append", metavar="GLOB", help="Emit the tags when a file matches (repeatable)")
+    signals.add_argument(
+        "--dep", action="append", metavar="ECOSYSTEM:NAME", help="Emit the tags for a declared dependency: npm, pypi, go or cargo (repeatable)"
+    )
+    signals.add_argument(
+        "--contains", action="append", metavar="GLOB:REGEX", help="Emit the tags when a matching file's content matches (repeatable)"
+    )
+    signals.add_argument("--gate", action="store_true", help="Also make the tags gates: artifacts carrying them need this evidence")
+    signals.add_argument("--dry-run", dest="dry_run", action="store_true", help="Show the rule without writing signals.json")
 
     # `names` is nargs="*" on add and remove only because --group is the other way to
     # say what to act on. Neither of them, and both of them, are refused in run():

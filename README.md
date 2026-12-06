@@ -148,6 +148,7 @@ Editor schemas describe each registry:
 - [skill-registry.schema.json](docs/schemas/skill-registry.schema.json) for `skill-registry.json`
 - [agent-registry.schema.json](docs/schemas/agent-registry.schema.json) for `agent-registry.json`
 - [bundle-registry.schema.json](docs/schemas/bundle-registry.schema.json) for `bundle-registry.json`
+- [signals.schema.json](docs/schemas/signals.schema.json) for the optional `signals.json` that `scout` reads
 
 Set `$schema` to the corresponding URL or a relative path for completion and validation while editing:
 
@@ -288,7 +289,7 @@ The `state` enumeration is `available`, `linked`, `drift`, or `missing`.
 ### `scout`
 
 ```text
-kura scout [--type {skill,agent,bundle}] [--focus TAG] [--add]
+kura scout [--type {skill,agent,bundle}] [--focus TAG] [--add] [--advise [HARNESS]]
 ```
 
 `scout` requires root `kura.json` and recommends project-scoped skills, standalone agents, and bundles whose registry `groups` match the project.
@@ -299,6 +300,60 @@ Within a tier, matches on tags few artifacts carry rank above matches on common 
 Each bundle or agent row lists what installing it adds, its own agents included, and a skill or agent an offered bundle or agent already brings is not offered separately.
 `--focus` promotes one opaque tag.
 `--add` sends strong matches through the same project transaction as `add`, one transaction per kind, and stops at the first refusal.
+
+The tags a project earns come from rules over its files: declared dependencies in `package.json`, `pyproject.toml`, `requirements*.txt`, `go.mod` and `Cargo.toml`, file names, and file contents, read to three directory levels so monorepo members count.
+Kura ships default rules for the ecosystems it has always covered.
+A catalog extends them with `signals.json` at its root, so a new shelf of artifacts becomes observable without a kura release:
+
+```json
+{
+  "version": 1,
+  "gates": ["gcp"],
+  "rules": [
+    {"tags": ["gcp", "infrastructure"], "files": ["cloudbuild.yaml", "app.yaml"]},
+    {"tags": ["gcp"], "contains": {"files": ["*.tf"], "pattern": "provider\\s+\"google\""}},
+    {"tags": ["ai"], "dependencies": {"pypi": ["anthropic", "openai"], "npm": ["@anthropic-ai/*"]}}
+  ],
+  "implied": {"gcp": ["devops"]}
+}
+```
+
+Each rule names its `tags` and exactly one matcher: `dependencies` (ecosystem `npm`, `pypi`, `go` or `cargo` to name globs), `files` (globs, a trailing `/` for a directory, no `/` to match a name at any depth), `contains` (`files` and a regex `pattern`), or `words` (`files` and whole words, case-insensitive).
+`gates` are tags an artifact is only relevant with, so they must be emitted directly by some rule; `implied` maps a direct tag to guesses, which must not be gates; `broad` tags never count as a match; `agnostic` tags are offered when nothing identifies the stack.
+`focus_only` lists tags that are deliberately not observed (see `signals`).
+Every list is added to the defaults, and `"defaults": false` replaces them instead.
+An unreadable or invalid `signals.json` returns `DRIFT` rather than falling back.
+[signals.schema.json](docs/schemas/signals.schema.json) describes the file, and [docs/signals.md](docs/signals.md) is the guide to writing signals, with recipes and troubleshooting.
+
+`--advise` also asks an installed agent which remaining candidates fit, and prints its picks in a section of their own with the project path each one cites.
+Bare `--advise` (or `--advise auto`) asks the first of the project's, then the machine's, harnesses whose executable is on `PATH`; `--advise claude` or `--advise pi` names one.
+The agent runs headless with no tools, in an empty directory, and reads only what kura sends: the detected tags, the project's file paths, the first part of its README, and each candidate's name, tags and description.
+That content leaves the machine through whichever model provider the harness uses.
+Picks that name no candidate or cite no path inside the project are dropped, and `--add` never installs a pick.
+When the agent cannot run or its answer cannot be used, the report still prints and the command returns `ADVISOR_FAILED`.
+
+### `signals`
+
+```text
+kura signals [TAG...] [--file GLOB] [--dep ECOSYSTEM:NAME] [--contains GLOB:REGEX] [--gate] [--dry-run]
+```
+
+Bare `signals` lists the registry tags no rule observes, with the artifacts carrying them, since `scout` can never offer an artifact for a tag no project can earn.
+Tags of global roots are left out, because `scout` never offers those.
+Given tags and at least one matcher, it appends rules to the catalog's `signals.json`, creating it when absent:
+
+```sh
+kura signals supabase --dep 'npm:@supabase/*' --dep pypi:supabase --gate
+kura signals gcp infrastructure --file cloudbuild.yaml --contains '*.tf:provider\s+"google"'
+```
+
+`--file` values form one rule and `--dep` values another, grouped by ecosystem; each `--contains` is a rule of its own, split at its first colon.
+`--gate` also adds the tags to `gates`.
+The whole file is validated before it is written, so a rule that would make `scout` refuse returns `USAGE` and changes nothing; an already invalid file returns `DRIFT`.
+A rule already present returns `ALREADY`.
+`--dry-run` prints the rules without writing.
+The file is rewritten with two-space JSON indentation.
+A tag no file can reveal, such as a persona, belongs under `focus_only` in `signals.json`, which tells `signals` and `doctor` the gap is deliberate; such tags are still reachable with `scout --focus`.
 
 ### `add`
 
@@ -413,10 +468,11 @@ kura doctor [--type {skill,agent,bundle}]
 Bare `doctor` checks the catalog, machine configuration, project manifest when present, and skill, agent, and bundle views.
 `--type` reports only findings about the selected kind, while machine, project, catalog-wide, instruction, executable, trust, and legacy-state findings are always shown.
 It can run without a project manifest.
-It returns `DRIFT` for invalid configuration or manifests, missing desired content, unsafe collisions, missing required Pi agent paths, and incorrect native views.
+It returns `DRIFT` for invalid configuration or manifests, an invalid `signals.json`, missing desired content, unsafe collisions, missing required Pi agent paths, and incorrect native views.
 Missing executables, trust state, split instructions, and preserved legacy rows are informational notes.
 So is each catalog source with no registry entry, reported as `unregistered`: "<path> has no entry in <registry file>, so kura ignores it".
 So is each deprecated artifact still in project or global views.
+So is each registry tag no `scout` rule observes, unless `signals.json` lists it under `focus_only`; `kura signals` adds the rule.
 
 ### `trust`
 
@@ -466,6 +522,7 @@ Every multi-path mutation follows one process:
 | 7 | `NOT_INSTALLED` | The requested direct or global state was absent. |
 | 8 | `FETCH_FAILED` | An upstream fetch failed. |
 | 9 | `DRIFT` | Desired state is incomplete, invalid, conflicting, or unsafe to reconcile. |
+| 10 | `ADVISOR_FAILED` | `scout --advise` printed the report but could not get usable advice. |
 
 ## Development
 
