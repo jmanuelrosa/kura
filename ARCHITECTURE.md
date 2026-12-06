@@ -254,6 +254,22 @@ Invalid machine configuration, invalid manifests, missing content, dependency fa
 Missing executables, trust not granted, split instructions, the need to enable a Markdown-compatible Pi subagent extension, catalog sources with no registry entry, deprecated artifacts still in use, and preserved legacy state are notes.
 It can run without a project manifest and still checks the fixed catalog and global state.
 
+## Scout signals and the advisor
+
+`scout` turns a project into tags with [kura/fingerprint.py](kura/fingerprint.py), then ranks registry groups against them.
+The rules are data: `fingerprint.DEFAULTS` ships with kura and a catalog's optional `signals.json` extends or replaces it ([ADR 0009](docs/adr/0009-scout-signals-live-in-the-catalog.md)).
+Tags are the catalog's vocabulary, so the mapping from evidence to tag belongs beside the registries; kura keeps the parsers, the bounded walk, and the two rules the evaluation depends on.
+A gate must be emitted directly by some rule, because only direct evidence satisfies one, and an implication must never name a gate, because it would be inert.
+Breaking either is invisible in a report, so `signals.json` that breaks one refuses with `DRIFT`, as does one that does not parse.
+One walk to three levels, pruning dependency and build trees, serves every rule, so cost tracks the tree near the root rather than the number of rules.
+A registry tag no rule observes hides its artifacts from `scout` without a trace, so `doctor` notes each one and `kura signals` writes the missing rule after validating the whole file the way `scout` will load it.
+`focus_only` is how a catalog says a tag is deliberately unobservable, which keeps that note from becoming noise nobody reads.
+
+`--advise` asks an installed harness for a second opinion ([ADR 0010](docs/adr/0010-scout-advice-is-opt-in-and-catalog-bound.md)).
+Kura composes the context itself and runs the agent toolless in an empty directory, so the agent cannot read or change the project.
+Answers are bound to the candidate list and to paths that exist inside the project, printed apart from the rules' report, and never installed by `--add`; the README the agent reads is untrusted, and these bounds are what make that safe.
+Failure keeps the deterministic report and returns `ADVISOR_FAILED`, so a script can tell it got half of what it asked for.
+
 ## Trust adapters
 
 `trust` is cwd-only and requires the root project manifest.
