@@ -119,6 +119,24 @@
     "false_positive": true,
     "ignored_at": "2026-09-14T15:35:50Z"
   },
+  "98995571246b6ee613d90a61bf5f76ee_0": {
+    "author": "Jose Manuel Rosa Moncayo",
+    "comment": "The path joins the fixed catalog root with the constant signals.json file name.",
+    "false_positive": true,
+    "ignored_at": "2026-12-06T07:10:00Z"
+  },
+  "98995571246b6ee613d90a61bf5f76ee_1": {
+    "author": "Jose Manuel Rosa Moncayo",
+    "comment": "Opens the fixed signals.json path beneath the catalog root, built by signals_path.",
+    "false_positive": true,
+    "ignored_at": "2026-12-06T07:10:00Z"
+  },
+  "a8d8171ae3a274d59eb08187737b8f52_0": {
+    "author": "Jose Manuel Rosa Moncayo",
+    "comment": "argv is a fixed list built from the harness profile's executable and constant flags, run without a shell; the untrusted prompt goes to stdin, never into argv.",
+    "false_positive": true,
+    "ignored_at": "2026-12-06T07:10:00Z"
+  },
   "e315af44cd7a8470e15b7bbbe25cdef1_0": {
     "author": "Jose Manuel Rosa Moncayo",
     "comment": "The project manifest temporary file uses 0644 for new version-controlled state or preserves its existing mode.",
