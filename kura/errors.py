@@ -20,6 +20,9 @@ NO_PROJECT = 6
 NOT_INSTALLED = 7
 FETCH_FAILED = 8
 DRIFT = 9
+# Asked for with --advise and not delivered. The deterministic report still prints,
+# so this code is the only way a script can tell it got half of what it asked for.
+ADVISOR_FAILED = 10
 
 NAMES = {
     OK: "OK",
@@ -32,4 +35,5 @@ NAMES = {
     NOT_INSTALLED: "NOT_INSTALLED",
     FETCH_FAILED: "FETCH_FAILED",
     DRIFT: "DRIFT",
+    ADVISOR_FAILED: "ADVISOR_FAILED",
 }

@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from .. import catalog as cat
-from .. import checks, config, errors, harnesses, paths, pi_trust, scope, state, ui, views
+from .. import checks, config, errors, fingerprint, harnesses, paths, pi_trust, scope, state, ui, views
 from .. import workspace as ws
 
 PROBLEM = checks.PROBLEM
@@ -16,6 +16,7 @@ ORDER = {
     "project-manifest": 1,
     "catalog": 2,
     "catalog-name": 2,
+    "signals": 2,
     "missing-source": 2,
     "missing-dependency": 2,
     "missing-intent": 2,
@@ -27,6 +28,7 @@ ORDER = {
     "legacy-state": 8,
     "pi-agent-discovery": 9,
     "deprecated": 10,
+    "unobserved-tag": 11,
 }
 
 
@@ -65,6 +67,20 @@ def _catalog(root, selection, findings):
         if _in_selection(finding, selection):
             findings.append(finding)
     return catalog
+
+
+def _signals(root, catalog, findings):
+    """An unusable signals.json makes scout refuse, so it is a problem here too."""
+    if root is None or not catalog:
+        return
+    from .signals import findings as unobserved
+
+    try:
+        signals = fingerprint.load(root)
+    except fingerprint.Malformed as exc:
+        findings.append(Finding("signals", PROBLEM, "Scout signals", str(exc), None))
+        return
+    findings.extend(unobserved(catalog, signals))
 
 
 def _manifest(project, findings):
@@ -194,6 +210,7 @@ def run(args):
     machine, root = _machine(home, findings)
     manifest = _manifest(project, findings) if project is not None else None
     catalog = _catalog(root, selection, findings)
+    _signals(root, catalog, findings)
     _views(machine, root, catalog, home, project, manifest, selection, findings)
     if project is not None:
         _notes(home, project, manifest, selection, findings)

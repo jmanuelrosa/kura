@@ -488,6 +488,30 @@ def test_scout_type_bundle_add_installs_the_bundle_and_then_counts_it_as_here(en
     assert "1 already here" in capsys.readouterr().out
 
 
+def test_scout_reads_the_catalogue_signals(env, capsys):
+    _, project, root = env
+    _skill(root, "gcp-deploy", groups=["gcp"])
+    (root / "signals.json").write_text(
+        json.dumps({"version": 1, "gates": ["gcp"], "rules": [{"tags": ["gcp"], "files": ["cloudbuild.yaml"]}]})
+    )
+    (project / "cloudbuild.yaml").write_text("")
+    state.write(project, _v2())
+
+    assert cli.main(["scout", "--type", "skill"]) == errors.OK
+
+    out = capsys.readouterr().out
+    assert "kura add gcp-deploy --type skill" in out
+    assert "cloudbuild.yaml in the project" in out
+
+
+def test_scout_refuses_unusable_catalogue_signals(env):
+    _, project, root = env
+    (root / "signals.json").write_text(json.dumps({"rules": [{"tags": ["gcp"]}]}))
+    state.write(project, _v2())
+
+    assert cli.main(["scout"]) == errors.DRIFT
+
+
 # --- dispatch ----------------------------------------------------------------
 
 

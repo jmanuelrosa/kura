@@ -31,7 +31,7 @@ from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 from .. import catalog as cat
-from .. import errors, fingerprint, frontmatter, harnesses, paths, scope, views
+from .. import advisor, errors, fingerprint, frontmatter, harnesses, paths, scope, views
 from .. import colors, ui
 from . import add, common
 
@@ -53,6 +53,7 @@ MIN_FIT = 0.5
 
 STRONG = "Strong match"
 CONSIDER = "Worth considering"
+ADVISED = "Advisor suggests (via {})"
 ALREADY = "Already in this project"
 
 HEADER = "🔎 Scouting {}"
@@ -75,6 +76,8 @@ class Match:
     # What installing it also brings that this project does not have yet, as
     # (kind, name) pairs. For a bundle this is where its seat agent shows up.
     adds: tuple = ()
+    # For an advisor pick, the project path it cited. Empty for the rules' matches.
+    seen: str = ""
 
 
 def describe(art):
@@ -165,7 +168,7 @@ def specificity(arts):
     return {tag: math.log(1 + len(arts) / count) for tag, count in counts.items()}
 
 
-def reason(matched, evidence, focus, weights=None):
+def reason(matched, evidence, focus, weights=None, signals=None):
     """Which of the matched tags explains the recommendation.
 
     The focus first, when it is one of them, because it is what the reader asked
@@ -179,14 +182,15 @@ def reason(matched, evidence, focus, weights=None):
     if focus and focus in matched:
         return evidence[focus]
     weights = weights or {}
+    gates = (signals or fingerprint.build()).gates
     best = min(
         matched,
-        key=lambda tag: (tag not in fingerprint.TECH_TAGS, -weights.get(tag, 0), tag),
+        key=lambda tag: (tag not in gates, -weights.get(tag, 0), tag),
     )
     return evidence[best]
 
 
-def rank(candidates, direct, indirect, focus, weights=None):
+def rank(candidates, direct, indirect, focus, weights=None, signals=None):
     """Split candidates into the two tiers. Pure.
 
     A tag with direct project evidence makes a strong match; a merely implied one
@@ -209,15 +213,16 @@ def rank(candidates, direct, indirect, focus, weights=None):
     # Naming a broad tag is the one way to mean it, so the focus is exempt from the
     # subtraction below. Otherwise `--focus observability` would quietly match
     # nothing at all, which reads as "no such tag" rather than "not by default".
-    broad = fingerprint.BROAD_TAGS - {focus} if focus else fingerprint.BROAD_TAGS
-    observable = fingerprint.OBSERVABLE_TAGS | ({focus} if focus else set())
+    signals = signals or fingerprint.build()
+    broad = signals.broad - {focus} if focus else signals.broad
+    observable = signals.observable | ({focus} if focus else set())
     weights = weights or {}
     strong, consider = [], []
     for art in candidates:
         tags = set(art.groups) - broad
         # An artifact built for a framework the project does not use is noise,
         # however well its broader tags match.
-        wanted_tech = tags & fingerprint.TECH_TAGS
+        wanted_tech = tags & signals.gates
         if wanted_tech and not wanted_tech & set(direct):
             continue
         hits = sorted(tags & set(direct))
@@ -226,11 +231,11 @@ def rank(candidates, direct, indirect, focus, weights=None):
             continue
         matched = hits + soft
         fit = len(matched) / len(tags & (observable | set(matched)))
-        specific = focus in hits or bool(set(hits) & fingerprint.TECH_TAGS) or fit >= MIN_FIT
+        specific = focus in hits or bool(set(hits) & signals.gates) or fit >= MIN_FIT
         if hits and specific:
-            bucket, why = strong, reason(hits, direct, focus, weights)
+            bucket, why = strong, reason(hits, direct, focus, weights, signals)
         else:
-            bucket, why = consider, reason(matched, {**indirect, **direct}, focus, weights)
+            bucket, why = consider, reason(matched, {**indirect, **direct}, focus, weights, signals)
         bucket.append(
             Match(
                 name=art.name,
@@ -355,11 +360,15 @@ def _aside(label, text):
     return ui.render("note", filled.replace("\n", "\n    "), indent=4)
 
 
-def render(strong, consider, already, focus, project, emit=print):
+def render(strong, consider, already, focus, project, emit=print, advised=None):
     """Print the report and return the artifacts it offered, in display order.
 
     `emit` is the seam the tests capture on, as in doctor.report: a helper that
     could only print would put the palette out of their reach.
+
+    `advised` is (harness display name, matches) when --advise ran. Its picks get a
+    section and an install line of their own, apart from the rules' report, so the
+    command printed for the rules and the one --add runs still mean what they did.
     """
     offered = [*strong, *consider]
     # More than one type in play, so a bare name no longer says which command
@@ -389,6 +398,18 @@ def render(strong, consider, already, focus, project, emit=print):
                 emit(_aside("Adds: ", ", ".join(names)))
         emit("")
 
+    if advised and advised[1]:
+        emit(ui.render("title", ADVISED.format(advised[0])))
+        for match in advised[1]:
+            emit(_row(match, show_kind or len({m.kind for m in advised[1]}) > 1))
+            emit(ui.render("note", f"Why:  {match.why}", indent=4))
+            emit(ui.render("note", f"Seen: {match.seen}", indent=4))
+            if match.description:
+                emit(_aside("What: ", match.description))
+        for command in install_commands(advised[1]):
+            emit(ui.render("step", command))
+        emit("")
+
     if already:
         emit(ui.render("title", ALREADY))
         for art in already:
@@ -414,14 +435,61 @@ def render(strong, consider, already, focus, project, emit=print):
         )
         emit(ui.render("ok", reason))
 
+    from_advisor = f", {len(advised[1])} from the advisor" if advised else ""
     emit(
         ui.render(
             "done",
             f"{len(strong)} strong, {len(consider)} worth considering, "
-            f"{len(already)} already here",
+            f"{len(already)} already here{from_advisor}",
         )
     )
     return offered
+
+
+def advisable(candidates, offered, direct, signals):
+    """Candidates the advisor may pick from: not already offered, and not built for a
+    framework the project does not use, since the gate that keeps those out of the
+    rules' report holds here too. Pure.
+    """
+    shown = {(match.kind, match.name) for match in offered}
+    allowed = []
+    for art in candidates:
+        if (art.type, art.name) in shown:
+            continue
+        wanted_tech = set(art.groups) & signals.gates
+        if wanted_tech and not wanted_tech & set(direct):
+            continue
+        allowed.append(art)
+    return allowed
+
+
+def consult(requested, project, manifest, machine, surveyed, direct, indirect, candidates, offered, signals, ask=advisor.ask):
+    """(display name, matches) from the advisor. Raises advisor.Unavailable."""
+    preferred = (*manifest.harnesses, *(machine.global_harnesses if machine else ()))
+    harness_id = advisor.choose(requested, preferred)
+    pool = {(art.type, art.name): art for art in advisable(candidates, offered, direct, signals)}
+    listed = [advisor.Candidate(kind, name, tuple(art.groups), describe(art)) for (kind, name), art in pool.items()]
+    message = advisor.compose(
+        project, surveyed.paths, direct, indirect, listed, [(m.kind, m.name) for m in offered]
+    )
+    ui.note(f"Asking {harnesses.get(harness_id).display_name} about {len(listed)} candidates…", stream=sys.stderr)
+    picks, dropped = advisor.parse(ask(harness_id, message), set(pool), project)
+    if dropped:
+        ui.note(f"--advise: dropped {dropped} pick(s) naming no candidate or citing no real path.", stream=sys.stderr)
+    by_key = {(c.kind, c.name): c for c in listed}
+    matches = [
+        Match(
+            name=pick.name,
+            kind=pick.kind,
+            groups=by_key[(pick.kind, pick.name)].groups,
+            description=by_key[(pick.kind, pick.name)].description,
+            why=pick.why or "no reason given",
+            score=0.0,
+            seen=pick.path,
+        )
+        for pick in picks
+    ]
+    return harnesses.get(harness_id).display_name, matches
 
 
 def install(matches):
@@ -461,10 +529,15 @@ def run(args):
             kinds,
         )
 
-        direct = fingerprint.read(project)
-        indirect = fingerprint.implied(direct)
+        try:
+            signals = fingerprint.load(catalog_root)
+        except fingerprint.Malformed as exc:
+            raise common.Refusal(errors.DRIFT, f"Catalog signals are invalid: {exc}") from exc
+        surveyed = fingerprint.survey(project, signals)
+        direct = fingerprint.read(project, signals, surveyed)
+        indirect = fingerprint.implied(direct, signals)
         if not fingerprint.covered(direct):
-            for tag, evidence in fingerprint.fallback(direct).items():
+            for tag, evidence in fingerprint.fallback(direct, signals).items():
                 indirect.setdefault(tag, evidence)
         if args.focus:
             if not any(cat.in_group(catalog, kind, args.focus) for kind in kinds):
@@ -488,12 +561,24 @@ def run(args):
             for art in candidates
         }
         strong, consider = shortlist(
-            *fold(*rank(candidates, direct, indirect, args.focus, weights), brings)
+            *fold(*rank(candidates, direct, indirect, args.focus, weights, signals), brings)
         )
-        render(strong, consider, already, args.focus, project)
-        if not args.add or not strong:
-            return errors.OK
-        ui.blank()
-        return install(strong)
+        advised, advice_failed = None, False
+        if getattr(args, "advise", None):
+            try:
+                advised = consult(
+                    args.advise, project, manifest, machine, surveyed, direct, indirect, candidates, (*strong, *consider), signals
+                )
+            except advisor.Unavailable as exc:
+                ui.warn(f"--advise: {exc}. The report below is the rules' alone.", stream=sys.stderr)
+                advice_failed = True
+        render(strong, consider, already, args.focus, project, advised=advised)
+        code = errors.OK
+        if args.add and strong:
+            ui.blank()
+            code = install(strong)
+        if code == errors.OK and advice_failed:
+            return errors.ADVISOR_FAILED
+        return code
 
     return common.run_guarded(operation)

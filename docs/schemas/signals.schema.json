@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/jmanuelrosa/kura/main/docs/schemas/signals.schema.json",
+  "title": "kura scout signals",
+  "description": "Rules that map project evidence to registry group tags. Extends kura's defaults unless defaults is false.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "defaults": {
+      "type": "boolean",
+      "default": true,
+      "description": "false replaces kura's built-in rules instead of extending them."
+    },
+    "broad": {
+      "$ref": "#/$defs/tags",
+      "description": "Tags too common to count as a match."
+    },
+    "gates": {
+      "$ref": "#/$defs/tags",
+      "description": "Tags an artifact is only relevant with. Each must be emitted directly by some rule."
+    },
+    "agnostic": {
+      "$ref": "#/$defs/tags",
+      "description": "Tags offered as guesses when nothing identifies the stack."
+    },
+    "focus_only": {
+      "$ref": "#/$defs/tags",
+      "description": "Tags no file can reveal, reached with scout --focus. Listing them silences the doctor note."
+    },
+    "implied": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/tags"
+      },
+      "description": "Direct tag to guessed tags. A guessed tag must not be a gate."
+    },
+    "rules": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    }
+  },
+  "$defs": {
+    "tags": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "globs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "rule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tags"
+      ],
+      "properties": {
+        "tags": {
+          "$ref": "#/$defs/tags"
+        },
+        "dependencies": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": false,
+          "properties": {
+            "npm": {
+              "$ref": "#/$defs/globs"
+            },
+            "pypi": {
+              "$ref": "#/$defs/globs"
+            },
+            "go": {
+              "$ref": "#/$defs/globs"
+            },
+            "cargo": {
+              "$ref": "#/$defs/globs"
+            }
+          }
+        },
+        "files": {
+          "$ref": "#/$defs/globs"
+        },
+        "contains": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "pattern"
+          ],
+          "properties": {
+            "files": {
+              "$ref": "#/$defs/globs"
+            },
+            "pattern": {
+              "type": "string",
+              "minLength": 1,
+              "format": "regex"
+            }
+          }
+        },
+        "words": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "files",
+            "words"
+          ],
+          "properties": {
+            "files": {
+              "$ref": "#/$defs/globs"
+            },
+            "words": {
+              "$ref": "#/$defs/tags"
+            }
+          }
+        }
+      },
+      "oneOf": [
+        {
+          "required": [
+            "dependencies"
+          ]
+        },
+        {
+          "required": [
+            "files"
+          ]
+        },
+        {
+          "required": [
+            "contains"
+          ]
+        },
+        {
+          "required": [
+            "words"
+          ]
+        }
+      ]
+    }
+  }
+}
