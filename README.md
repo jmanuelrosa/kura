@@ -139,7 +139,12 @@ Skill and agent registry entries may add:
 - `dependency_only`, with direct-add refusal enforced for skills
 - upstream repository metadata; only skills are targets for `update` and `outdated`
 
-Any skill, agent, or bundle row, local or upstream, may set `deprecated: true` to mark the artifact as superseded.
+Any skill, agent, or bundle row, local or upstream, may set `deprecated: true` to mark the artifact as superseded, or an object with any of `since` (an ISO date), `replaced_by` (catalog names) and `reason`, which means the same and adds the record to every warning:
+
+```json
+"deprecated": { "since": "2026-11-13", "replaced_by": ["to-specs"], "reason": "Superseded by the work bundle" }
+```
+
 A deprecated artifact stays installable: `list` marks its row and carries the flag in `--json`, `add` and `sync` warn on stderr, and `doctor` notes it while it is still in project or global views.
 The flag lives on the registry row because `update` overwrites an upstream skill's files, so a marker inside them would not survive.
 

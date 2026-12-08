@@ -97,7 +97,7 @@ The project closure begins with the direct skill, agent, and bundle names in `ku
 The global closure begins with registered skills and standalone agents declaring `global: true`, and includes skill dependencies.
 Dependencies are never written to the project manifest.
 
-Any registry row may set `deprecated: true`, which is advisory and never install policy; [ADR 0008](docs/adr/0008-deprecation-lives-on-the-registry-row.md) records why.
+Any registry row may set `deprecated: true`, or an object recording `since`, `replaced_by` and `reason`, which is advisory and never install policy; [ADR 0008](docs/adr/0008-deprecation-lives-on-the-registry-row.md) records why, and [ADR 0011](docs/adr/0011-a-deprecation-may-carry-its-record.md) why the object.
 
 `update` and `outdated` act only on skills whose registry entry supplies an upstream source.
 A `local` skill is therefore visible to `list` and installable without becoming an update target.
