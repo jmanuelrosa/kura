@@ -95,7 +95,7 @@ def deprecation_notes(artifacts, where):
             "deprecated",
             NOTE,
             f"{art.type} '{art.name}'",
-            f"deprecated, still in {where}",
+            f"deprecated, still in {where}{cat.deprecation_detail(art)}",
             art.type,
         )
         for art in artifacts

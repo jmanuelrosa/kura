@@ -9,6 +9,7 @@ reads, so the rules that matter are testable on literal data.
 import json
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 SKILL = "skill"
@@ -69,6 +70,7 @@ class Artifact:
     manifest_keys: tuple = field(default=())
     catalog_error: str = None
     deprecated: bool = False
+    deprecation: "Deprecation" = None
 
     @property
     def leaf(self):
@@ -98,10 +100,40 @@ class Bundle:
     catalog_error: str = None
     groups: tuple = ()
     deprecated: bool = False
+    deprecation: "Deprecation" = None
 
     @property
     def type(self):
         return BUNDLE
+
+
+@dataclass(frozen=True)
+class Deprecation:
+    """What a `deprecated` object adds to the flag: when, what replaces it, and why."""
+
+    since: str = None
+    replaced_by: tuple = ()
+    reason: str = None
+
+    def describe(self):
+        parts = []
+        if self.since:
+            parts.append(f"since {self.since}")
+        if self.replaced_by:
+            parts.append(f"replaced by {', '.join(self.replaced_by)}")
+        text = ", ".join(parts)
+        if self.reason:
+            return f"{text}: {self.reason}" if text else self.reason
+        return text
+
+
+DEPRECATION_KEYS = frozenset({"since", "replaced_by", "reason"})
+
+
+def deprecation_detail(art):
+    """` (since ..., replaced by ...: why)` for a message, or nothing for a bare flag."""
+    text = art.deprecation.describe() if art.deprecation else ""
+    return f" ({text})" if text else ""
 
 
 def _validate_registry_name(name):
@@ -260,6 +292,26 @@ def _flag(entry, key, artifact_name, kind):
     return value
 
 
+def _deprecation(entry, artifact_name, kind):
+    """The row's flag and its record: a boolean has none, an object implies true."""
+    value = entry.get("deprecated", False)
+    if isinstance(value, bool):
+        return value, None
+    malformed = ValueError(f"registry {kind} {artifact_name!r} has malformed deprecated")
+    if not isinstance(value, dict) or set(value) - DEPRECATION_KEYS:
+        raise malformed
+    since, reason = value.get("since"), value.get("reason")
+    if any(text is not None and (not isinstance(text, str) or not text) for text in (since, reason)):
+        raise malformed
+    try:
+        if since is not None:
+            date.fromisoformat(since)
+        replaced_by = _strings(value.get("replaced_by"), "replaced_by", validate=True)
+    except ValueError as exc:
+        raise malformed from exc
+    return True, Deprecation(since=since, replaced_by=replaced_by, reason=reason)
+
+
 def _registry(claude, kind):
     """The registry's upstream block and its (name, entry, repo_key) rows.
 
@@ -299,6 +351,7 @@ def _from_registry(claude, kind):
             )
         is_global = _flag(entry, "global", name, kind)
         dependency_only = _flag(entry, "dependency_only", name, kind)
+        deprecated, deprecation = _deprecation(entry, name, kind)
         out[name] = Artifact(
             name=name,
             type=kind,
@@ -314,7 +367,8 @@ def _from_registry(claude, kind):
             upstream_commit=upstream[repo_key].get("commit") if repo_key else None,
             updated_at=entry.get("updated_at"),
             catalog_error=containment or metadata_error or mismatch,
-            deprecated=_flag(entry, "deprecated", name, kind),
+            deprecated=deprecated,
+            deprecation=deprecation,
         )
     return out
 
@@ -364,7 +418,7 @@ def _from_bundles(claude):
         if unsupported:
             raise ValueError(f"registry bundle {name!r} has unsupported {', '.join(unsupported)}")
         groups = _metadata_strings(entry, "groups", name, BUNDLE)
-        deprecated = _flag(entry, "deprecated", name, BUNDLE)
+        deprecated, deprecation = _deprecation(entry, name, BUNDLE)
         if "global" in groups:
             raise ValueError(
                 f"registry bundle {name!r} uses the retired global group; "
@@ -372,7 +426,9 @@ def _from_bundles(claude):
             )
         directory = root / name
         if not directory.is_dir():
-            out[(BUNDLE, name)] = Bundle(name=name, source=directory, groups=groups, deprecated=deprecated)
+            out[(BUNDLE, name)] = Bundle(
+                name=name, source=directory, groups=groups, deprecated=deprecated, deprecation=deprecation
+            )
             continue
         marker = directory / BUNDLE_MARKER
         containment = _containment_error(BUNDLE, directory, root)
@@ -384,6 +440,7 @@ def _from_bundles(claude):
                 catalog_error=containment or f"bundle '{name}' is missing {BUNDLE_MARKER}",
                 groups=groups,
                 deprecated=deprecated,
+                deprecation=deprecation,
             )
             continue
         if marker_containment:
@@ -416,6 +473,7 @@ def _from_bundles(claude):
             catalog_error=containment or marker_containment or missing or (errors[0] if errors else None),
             groups=groups,
             deprecated=deprecated,
+            deprecation=deprecation,
         )
     return out
 

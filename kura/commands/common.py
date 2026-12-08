@@ -190,7 +190,7 @@ def warn_deprecated(artifacts):
     """
     for art in artifacts:
         if art is not None and art.deprecated:
-            ui.warn(f"{art.type} '{art.name}' is deprecated", stream=sys.stderr)
+            ui.warn(f"{art.type} '{art.name}' is deprecated{cat.deprecation_detail(art)}", stream=sys.stderr)
 
 
 def warn_global_fallbacks(plan, project=None, stream=None):
