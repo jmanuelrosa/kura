@@ -70,13 +70,62 @@ def test_every_row_kind_carries_the_flag(tmp_path):
 
 
 @pytest.mark.parametrize("kind", [cat.SKILL, cat.AGENT, cat.BUNDLE])
-@pytest.mark.parametrize("value", ["yes", 1, {"since": "2026-11-13"}])
-def test_a_non_boolean_flag_refuses_the_catalog(tmp_path, kind, value):
+@pytest.mark.parametrize("value", [
+    "yes",
+    1,
+    ["since"],
+    {"since": "13/11/2026"},
+    {"since": ""},
+    {"replaced_by": "new"},
+    {"replaced_by": ["a/b"]},
+    {"reason": 1},
+    {"retired": True},
+])
+def test_a_malformed_value_refuses_the_catalog(tmp_path, kind, value):
     root = tmp_path / "catalog"
     register(root, kind, "old", deprecated=value)
 
     with pytest.raises(ValueError, match="malformed deprecated"):
         cat.build_catalog(root)
+
+
+RECORD = {"since": "2026-11-13", "replaced_by": ["new", "newer"], "reason": "Superseded by the work bundle"}
+
+
+@pytest.mark.parametrize("kind", [cat.SKILL, cat.AGENT, cat.BUNDLE])
+def test_an_object_marks_the_row_deprecated_and_keeps_its_record(tmp_path, kind):
+    root = tmp_path / "catalog"
+    register(root, kind, "old", deprecated=RECORD)
+
+    art = cat.build_catalog(root)[(kind, "old")]
+
+    assert art.deprecated is True
+    assert art.deprecation == cat.Deprecation("2026-11-13", ("new", "newer"), "Superseded by the work bundle")
+
+
+@pytest.mark.parametrize("record, detail", [
+    (RECORD, " (since 2026-11-13, replaced by new, newer: Superseded by the work bundle)"),
+    ({"replaced_by": ["new"]}, " (replaced by new)"),
+    ({"reason": "Unmaintained"}, " (Unmaintained)"),
+    ({}, ""),
+])
+def test_the_detail_names_only_what_the_record_holds(tmp_path, record, detail):
+    root = tmp_path / "catalog"
+    register(root, cat.SKILL, "old", deprecated=record)
+
+    assert cat.deprecation_detail(cat.build_catalog(root)[(cat.SKILL, "old")]) == detail
+
+
+def test_add_and_doctor_carry_the_record(tmp_path, monkeypatch, capsys):
+    _, project, catalog = workspace(tmp_path, monkeypatch)
+    register(catalog, cat.SKILL, "old", deprecated={"replaced_by": ["fresh"]})
+    initialise(project)
+
+    assert cli.main(["add", "old", "--type", "skill"]) == errors.OK
+    assert "skill 'old' is deprecated (replaced by fresh)" in capsys.readouterr().err
+
+    assert cli.main(["doctor"]) == errors.OK
+    assert "deprecated, still in project views (replaced by fresh)" in capsys.readouterr().out
 
 
 def test_list_marks_a_deprecated_row_and_keeps_it_visible(tmp_path, monkeypatch, capsys):

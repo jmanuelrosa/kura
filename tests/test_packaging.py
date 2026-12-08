@@ -165,7 +165,10 @@ def test_registry_schema_declares_explicit_global_policy(kind):
         assert policy["default"] is False
         assert "global" not in entry_schema.get("required", [])
     assert definitions["groups"]["items"]["not"]["const"] == "global"
-    assert definitions["deprecated"]["type"] == "boolean"
+    record = definitions["deprecated"]["oneOf"]
+    assert record[0] == {"type": "boolean"}
+    assert set(record[1]["properties"]) == cat.DEPRECATION_KEYS
+    assert record[1]["additionalProperties"] is False
 
     fixture = json.loads((CATALOG / cat.REGISTRY_FILE[kind]).read_text())
     for _, entry, _ in cat.registry_entries(fixture, cat.COLLECTION[kind]):
