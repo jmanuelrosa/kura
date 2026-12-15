@@ -10,8 +10,8 @@ The workflow runs the tests in a separate job without write permission, installi
 The release job then updates `kura/__version__.py` in its checkout, verifies two identical builds, smoke-tests the isolated executable with and without a catalog, and records a build provenance attestation for `kura`.
 After the checks pass, it commits only the version file if it changed, pushes the version tag, and publishes `kura` and `kura.sha256` with generated notes in the same run.
 The version commit belongs only to the release tag: the default branch is not pushed or changed, so its PR and signature protections remain intact.
-No additional secret is needed; the workflow uses `GITHUB_TOKEN`.
-Publishing happens in the same run because a tag pushed with that token does not trigger another workflow.
+Publishing to GitHub uses only `GITHUB_TOKEN` and happens in the same run because a tag pushed with that token does not trigger another workflow.
+A separate job proposes the Homebrew formula update after publication.
 An existing tag is refused rather than moved or reused.
 If publication fails after the tag is pushed, recover by publishing that existing tag's verified assets, rather than requesting the version again.
 
@@ -25,6 +25,7 @@ To bump the test dependencies, edit `requirements-test.in` and run `make require
 For a manually prepared tag, set `kura/__version__.py` to the matching semver without `v`.
 `kura --version` prints that string; the SHA-256 checksum identifies the exact asset bytes for installers and automation.
 The existing tag-push trigger remains supported and also requires an admin actor, including on re-runs.
+A tag push publishes the GitHub release only. Use the manual workflow for automatic Homebrew updates.
 
 1. `make test`. The suite reads only `tests/fixtures/catalog/`, so it needs no
    machine state and no network.
@@ -52,6 +53,18 @@ The existing tag-push trigger remains supported and also requires an admin actor
 5. Update the installer that pins it: the release tag and the checksum change
    together, and rolling back is the same edit in reverse.
 
-Rollback restores the command, not user state. `~/.claude`, a project's `.claude/`
-and its `kura.json` are all left as they were, so a release that changed the
-shape of anything it writes needs its own note here.
+## Homebrew tap
+
+The formula at https://github.com/jmanuelrosa/homebrew-tap installs the existing `kura` zipapp unchanged and supplies its Python interpreter.
+For the latest published `vMAJOR.MINOR.PATCH` release from a manual run, the Homebrew job opens a tap PR that pins the download URL and the SHA-256 digest GitHub reports for the uploaded `kura` asset.
+Merge that PR to make the new version available through Homebrew.
+
+One-time setup: merge the initial `Formula/kura.rb` into the tap before enabling release automation.
+In Kura, restrict the `homebrew-tap` Actions environment to the default branch and set `TAP_APP_CLIENT_ID` as an environment variable and `TAP_APP_PRIVATE_KEY` as an environment secret.
+Use the tap publisher GitHub App, as in Triage and Zzzap, installed only on `jmanuelrosa/homebrew-tap` with Contents and Pull requests write access.
+
+If the Homebrew job fails after GitHub publication, fix the cause and re-run only the failed jobs. Do not start a new release run with the same version.
+For recovery or a tag-push release, open a tap PR updating the formula's URL and SHA-256 together from the published release. Never move a tag or replace its assets to fix a formula.
+
+Rollback restores the command, not user state.
+`~/.claude`, a project's `.claude/`, and its `kura.json` are all left as they were, so a release that changed the shape of anything it writes needs its own note here.

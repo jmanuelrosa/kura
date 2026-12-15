@@ -212,3 +212,164 @@ jobs:
             --verify-tag \
             --title "kura $TAG" \
             --generate-notes
+
+  homebrew:
+    name: Open Homebrew formula PR
+    if: github.event_name == 'workflow_dispatch'
+    needs: [authorize, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: homebrew-tap
+    permissions:
+      contents: read
+    env:
+      TAG: ${{ needs.authorize.outputs.tag }}
+      TAP: ${{ github.repository_owner }}/homebrew-tap
+    steps:
+      - name: Check the latest stable release asset
+        id: current
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          number='(0|[1-9][0-9]*)'
+          stable="^v${number}[.]${number}[.]${number}$"
+          if [[ ! "$TAG" =~ $stable ]]; then
+            echo 'Skipping the tap update: the tag is not a plain stable version.'
+            exit 0
+          fi
+          latest=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' |
+            awk -v pattern="$stable" '$0 ~ pattern' | sort -V | tail -n 1)
+          if [[ "$TAG" != "$latest" ]]; then
+            echo "Skipping the tap update for $TAG: it is not the latest stable GitHub release."
+            exit 0
+          fi
+          release=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets)
+          if ! digest=$(jq -er '
+            [.assets[] | select(.name == "kura" and .state == "uploaded") | .digest]
+            | select(length == 1) | .[0] | strings | select(test("\\Asha256:[0-9a-f]{64}\\z"))
+          ' <<< "$release"); then
+            echo "Release $TAG has no uploaded kura asset with a valid SHA-256 digest." >&2
+            exit 1
+          fi
+          printf 'sha256=%s\n' "${digest#sha256:}" >> "$GITHUB_OUTPUT"
+
+      - name: Re-authorize the triggering actor
+        if: steps.current.outputs.sha256 != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          set -euo pipefail
+          permission=$(gh api "repos/$GH_REPO/collaborators/$TRIGGERING_ACTOR/permission" --jq .permission)
+          if [[ "$permission" != admin ]]; then
+            echo "$TRIGGERING_ACTOR must be a repository admin to update the Homebrew tap." >&2
+            exit 1
+          fi
+
+      - name: Create a tap-scoped token
+        if: steps.current.outputs.sha256 != ''
+        id: tap-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.TAP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.TAP_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: homebrew-tap
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Propose the formula update
+        if: steps.current.outputs.sha256 != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ steps.tap-token.outputs.token }}
+          SHA256: ${{ steps.current.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          repo="repos/$TAP"
+          branch="ci/kura-$TAG"
+          title="ci(formula): update kura to ${TAG#v}"
+          source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          formula="$repo/contents/Formula/kura.rb"
+          metadata="$RUNNER_TEMP/kura-formula.json"
+          base=$(gh api "$repo" --jq .default_branch)
+          if [[ "$branch" == "$base" ]]; then
+            echo "Refusing to update the tap default branch $base directly." >&2
+            exit 1
+          fi
+          existing=$(gh api --method GET "$repo/pulls" --paginate \
+            -f head="${TAP%/*}:$branch" -f state=all \
+            --jq '.[] | select(.state == "open" or .merged_at != null) | .html_url')
+          if [[ -n "$existing" ]]; then
+            printf 'Reusing tap PR: %s\n' "$existing"
+            exit 0
+          fi
+
+          prepare_formula() {
+            gh api --method GET "$formula" -f ref="$1" > "$metadata"
+            content=$(python3 - "$metadata" "$source/releases/download" "$TAG" "$SHA256" <<'PY'
+          import base64
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          path, downloads, tag, digest = sys.argv[1:]
+          blob = json.loads(Path(path).read_text(encoding="utf-8"))
+          if blob.get("type") != "file" or blob.get("encoding") != "base64":
+              sys.exit("Expected a base64-encoded Formula/kura.rb file from the tap.")
+          original = base64.b64decode(blob["content"].replace("\n", ""), validate=True).decode("utf-8")
+          if re.search(r"^  version\b", original, re.M):
+              sys.exit("Formula/kura.rb must infer its version from the URL.")
+          updated = original
+          url = rf'"{re.escape(downloads)}/v[0-9]+\.[0-9]+\.[0-9]+/kura", using: :nounzip'
+          for name, old, new in (
+              ("url", url, f'"{downloads}/{tag}/kura", using: :nounzip'),
+              ("sha256", r'"[0-9a-f]{64}"', f'"{digest}"'),
+          ):
+              matches = list(re.finditer(rf"^  {name}\b[^\r\n]*", updated, re.M))
+              if len(matches) != 1 or not re.fullmatch(f"  {name} {old}", matches[0][0]):
+                  sys.exit(f"Expected exactly one canonical {name} declaration in Formula/kura.rb.")
+              start, end = matches[0].span()
+              updated = updated[:start] + f"  {name} {new}" + updated[end:]
+          if updated != original:
+              print(base64.b64encode(updated.encode("utf-8")).decode("ascii"))
+          PY
+            )
+          }
+
+          base_path=$(jq -rn --arg name "$base" '$name | @uri')
+          base_sha=$(gh api "$repo/branches/$base_path" --jq .commit.sha)
+          prepare_formula "$base_sha"
+          if [[ -z "$content" ]]; then
+            echo "The default branch already has the formula for $TAG."
+            exit 0
+          fi
+
+          branch_sha=$(gh api "$repo/git/matching-refs/heads/$branch" |
+            jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
+          if [[ -z "$branch_sha" ]]; then
+            gh api "$repo/git/refs" -f ref="refs/heads/$branch" -f sha="$base_sha" --silent
+          elif [[ "$branch_sha" != "$base_sha" ]]; then
+            compare=$(gh api "$repo/compare/$base_sha...$branch_sha" --jq '
+              .status == "ahead" and .ahead_by == 1 and ([.files[].filename] == ["Formula/kura.rb"])')
+            previous=$(gh api --method GET "$formula" -f ref="$branch_sha" --jq '.content | gsub("\n"; "")')
+            if [[ "$compare" != true || "$previous" != "$content" ]]; then
+              echo "Tap branch $branch has diverged from $base. Open a tap PR manually from the current base." >&2
+              exit 1
+            fi
+            content=
+          fi
+          if [[ -n "$content" ]]; then
+            current_sha=$(jq -er '.sha' "$metadata")
+            gh api --method PUT "$formula" --silent \
+              -f message="$title" -f branch="$branch" -f sha="$current_sha" -f content="$content"
+          fi
+          gh api "$repo/pulls" -f head="$branch" -f base="$base" -f title="$title" \
+            -f body="Install the kura asset from $source/releases/tag/$TAG using its GitHub release SHA-256 digest." \
+            --jq .html_url

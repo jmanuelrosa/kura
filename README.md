@@ -7,7 +7,16 @@ Kura is a stdlib-only Python CLI.
 
 ## Installation
 
-Each release ships a self-contained `kura` executable and `kura.sha256` checksum.
+Install or upgrade with Homebrew:
+
+```sh
+brew install jmanuelrosa/tap/kura
+brew upgrade jmanuelrosa/tap/kura
+```
+
+Homebrew installs the command and its Python runtime, not the catalog.
+
+For a manual install, download `kura` and `kura.sha256` from https://github.com/jmanuelrosa/kura/releases/latest.
 
 ```sh
 shasum -a 256 -c kura.sha256
