@@ -116,9 +116,15 @@ def _run_release_step(tmp_path, name, job="release", **env):
 
 
 def test_manual_release_authorization_precedes_write_permissions():
-    version = RELEASE_WORKFLOW["on"]["workflow_dispatch"]["inputs"]["version"]
-    assert version["required"] == "true"
-    assert version["type"] == "string"
+    assert not RELEASE_WORKFLOW["on"]["workflow_dispatch"]
+    authorize = RELEASE_WORKFLOW["jobs"]["authorize"]["steps"]
+    checkout = next(step for step in authorize if step.get("uses", "").startswith("actions/checkout@"))
+    check_actor = _release_step("Authorize release", "authorize")
+    check_tag = _release_step("Validate release tag", "authorize")
+    assert authorize.index(check_actor) < authorize.index(checkout) < authorize.index(check_tag)
+    assert checkout["if"] == "github.event_name == 'workflow_dispatch'"
+    assert checkout["with"] == {"ref": "${{ github.sha }}", "fetch-depth": "0", "persist-credentials": "false"}
+    assert check_tag["shell"] == "bash"
     assert RELEASE_WORKFLOW["on"]["push"]["tags"] == ["v*"]
     assert RELEASE_WORKFLOW["permissions"] == {"contents": "read"}
     assert RELEASE_WORKFLOW["jobs"]["test"]["needs"] == "authorize"
@@ -193,36 +199,121 @@ def test_manual_release_refuses_a_non_default_branch_before_calling_the_api(tmp_
     assert "AssertionError" not in result.stderr
 
 
-@pytest.mark.parametrize(
-    "event,version,ref,tag",
-    [
-        ("workflow_dispatch", "0.8.0", "main", "v0.8.0"),
-        ("workflow_dispatch", "1.0.0-rc.1", "main", "v1.0.0-rc.1"),
-        ("push", "", "v0.8.0", "v0.8.0"),
-        ("workflow_dispatch", "v0.8.0", "main", None),
-        ("workflow_dispatch", "01.8.0", "main", None),
-        ("workflow_dispatch", "$(touch injected)", "main", None),
-        ("push", "", "not-a-version", None),
-    ],
-)
-def test_release_resolves_and_validates_versions(tmp_path, event, version, ref, tag):
+@pytest.mark.parametrize("tag,valid", [
+    ("v0.8.0", True), ("v1.0.0-rc.1", True), ("v01.8.0", False), ("not-a-version", False),
+])
+def test_tag_push_keeps_its_explicit_version(tmp_path, tag, valid):
     output = tmp_path / "output"
     result = _run_release_step(
-        tmp_path,
-        "Validate release tag",
-        "authorize",
-        EVENT_NAME=event,
-        VERSION=version,
-        REF_NAME=ref,
-        GITHUB_OUTPUT=str(output),
+        tmp_path, "Validate release tag", "authorize",
+        EVENT_NAME="push", REF_NAME=tag, GITHUB_OUTPUT=str(output),
     )
-    if tag is None:
-        assert result.returncode != 0
+    assert (result.returncode == 0) == valid, result.stderr
+    if valid:
+        assert output.read_text() == f"tag={tag}\n"
+    else:
         assert not output.exists()
+
+
+@pytest.fixture
+def release_repo(tmp_path):
+    def git(*args):
+        return subprocess.check_output(
+            ["git", "-c", "user.name=Release Test", "-c", "user.email=test@example.test", *args],
+            cwd=tmp_path, text=True, stderr=subprocess.PIPE,
+        ).strip()
+
+    git("init", "-b", "main")
+    version_file = tmp_path / "kura/__version__.py"
+    version_file.parent.mkdir()
+    version_file.write_text('__version__ = "0.11.0"\n')
+    git("add", "kura/__version__.py")
+    git("commit", "-m", "feat: first release")
+    return git
+
+
+def _next_release(tmp_path, *published):
+    return subprocess.run(
+        [sys.executable, str(TOOL / ".github/scripts/next-release.py")],
+        input="\n".join(published), cwd=tmp_path, capture_output=True, text=True, check=False,
+    )
+
+
+@pytest.mark.parametrize("messages,expected", [
+    (["fix: improve release checks"], "v0.12.1"),
+    (["feat(release):calculate a version", "fix: improve release checks"], "v0.13.0"),
+    (["feat: add a flag", "fix(cli)!: remove an option"], "v1.0.0"),
+    (["fix: remove an option\n\nBREAKING CHANGE: the option is gone"], "v1.0.0"),
+])
+def test_next_release_bumps_from_the_highest_published_stable_version(tmp_path, release_repo, messages, expected):
+    release_repo("tag", "v0.12.0")
+    for message in messages:
+        release_repo("commit", "--allow-empty", "-m", message)
+    release_repo("tag", "v2.0.0")
+    result = _next_release(tmp_path, "v0.12.0", "v0.9.9", "v3.0.0-rc.1")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == f"{expected}\n"
+
+
+def test_next_release_starts_at_v0_1_0_without_a_published_stable_tag(tmp_path, release_repo):
+    result = _next_release(tmp_path, "v0.1.0-rc.1")
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "v0.1.0\n"
+
+
+@pytest.mark.parametrize("extra_change, new_commit", [(False, True), (False, False), (True, True)])
+def test_next_release_checks_the_version_only_tag_parent(tmp_path, release_repo, extra_change, new_commit):
+    release_repo("switch", "--detach")
+    (tmp_path / "kura/__version__.py").write_text('__version__ = "0.12.0"\n')
+    release_repo("add", "kura/__version__.py")
+    if extra_change:
+        (tmp_path / "extra.txt").touch()
+        release_repo("add", "extra.txt")
+    release_repo("commit", "-m", "chore: release 0.12.0")
+    release_repo("tag", "v0.12.0")
+    release_repo("switch", "main")
+    if new_commit:
+        release_repo("commit", "--allow-empty", "-m", "fix: improve release checks")
+
+    result = _next_release(tmp_path, "v0.12.0")
+    if extra_change or not new_commit:
+        assert result.returncode != 0
+        assert "v0.12.0" in result.stderr
+        assert not result.stdout
     else:
         assert result.returncode == 0, result.stderr
-        assert output.read_text() == f"tag={tag}\n"
-    assert not (tmp_path / "injected").exists()
+        assert result.stdout == "v0.12.1\n"
+
+
+def test_manual_dispatch_calculates_its_tag_from_published_releases(tmp_path, release_repo):
+    release_repo("tag", "v0.12.0")
+    release_repo("commit", "--allow-empty", "-m", "feat: add version calculation")
+    script = Path(".github/scripts/next-release.py")
+    (tmp_path / script.parent).mkdir(parents=True)
+    shutil.copyfile(TOOL / script, tmp_path / script)
+    _stub_release_cli(tmp_path, "gh", """assert sys.argv[1:4] == ['api', '--paginate', 'repos/owner/repo/releases?per_page=100']
+assert sys.argv[4:] == ['--jq', '.[] | select(.draft == false and .prerelease == false) | .tag_name']
+print('v0.12.0')""")
+    (tmp_path / "bin/python3").symlink_to(sys.executable)
+    output = tmp_path / "output"
+    result = _run_release_step(
+        tmp_path, "Validate release tag", "authorize", EVENT_NAME="workflow_dispatch",
+        GH_REPO="owner/repo", REF_NAME="main", GITHUB_OUTPUT=str(output),
+    )
+    assert result.returncode == 0, result.stderr
+    assert output.read_text() == "tag=v0.13.0\n"
+
+
+def test_manual_dispatch_does_not_guess_a_version_if_release_lookup_fails(tmp_path):
+    _stub_release_cli(tmp_path, "gh", "sys.exit(1)")
+    _stub_release_cli(tmp_path, "python3", "print('v0.1.0')")
+    output = tmp_path / "output"
+    result = _run_release_step(
+        tmp_path, "Validate release tag", "authorize", EVENT_NAME="workflow_dispatch",
+        GH_REPO="owner/repo", REF_NAME="main", GITHUB_OUTPUT=str(output),
+    )
+    assert result.returncode != 0
+    assert not output.exists()
 
 
 @pytest.mark.parametrize("exists", ["false", "true", "api-error"])

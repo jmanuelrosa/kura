@@ -2,11 +2,6 @@ name: Release
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: "Release version without v (for example, 0.8.0)"
-        required: true
-        type: string
   push:
     tags:
       - "v*"
@@ -46,15 +41,27 @@ jobs:
             fi
           done
 
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
       - name: Validate release tag
         id: version
+        shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_dispatch ]]; then
-            TAG="v$VERSION"
+            TAG=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | \
+              python3 .github/scripts/next-release.py)
           else
             TAG="$REF_NAME"
           fi

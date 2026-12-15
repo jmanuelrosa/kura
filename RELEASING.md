@@ -2,9 +2,14 @@
 
 ## Manual GitHub release
 
-Open **Actions > Release > Run workflow**, select the repository's default branch, and enter a semver without a leading `v` in `version`.
+Open **Actions > Release > Run workflow** and select the repository's default branch. There is no version input.
 Only repository admins may proceed: the workflow checks both the original actor and the actor requesting a re-run before the job with write permission starts.
 GitHub may show the Run workflow button to other users with write access, but their runs fail the admin check without creating a commit, tag, or release.
+
+The first stable release is `v0.1.0`. After that, the workflow calculates the next version from the first-parent commits since the highest published stable tag, ignoring drafts and prereleases.
+A breaking commit (`!` in the Conventional Commit header, or a `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer) bumps the major version. Otherwise, a `feat:` or `feat(scope):` bumps the minor version. All other changes bump the patch version.
+If the previous tag points to a version-only child of a first-parent commit, its parent is the baseline.
+The workflow refuses any other off-history tag, or a release with no new commits.
 
 The workflow runs the tests in a separate job without write permission, installing the hash-pinned `requirements-test.txt`, so no third-party package runs where the asset is built.
 The release job then updates `kura/__version__.py` in its checkout, verifies two identical builds, smoke-tests the isolated executable with and without a catalog, and records a build provenance attestation for `kura`.
@@ -13,7 +18,7 @@ The version commit belongs only to the release tag: the default branch is not pu
 Publishing to GitHub uses only `GITHUB_TOKEN` and happens in the same run because a tag pushed with that token does not trigger another workflow.
 A separate job proposes the Homebrew formula update after publication.
 An existing tag is refused rather than moved or reused.
-If publication fails after the tag is pushed, recover by publishing that existing tag's verified assets, rather than requesting the version again.
+If publication fails after the tag is pushed, recover by publishing that existing tag's verified assets instead of starting another release.
 
 The workflow must be merged into the default branch before the manual trigger is available.
 Only committed changes from the selected default-branch revision are released; local changes are not included.
@@ -63,7 +68,7 @@ One-time setup: merge the initial `Formula/kura.rb` into the tap before enabling
 In Kura, restrict the `homebrew-tap` Actions environment to the default branch and set `TAP_APP_CLIENT_ID` as an environment variable and `TAP_APP_PRIVATE_KEY` as an environment secret.
 Use the tap publisher GitHub App, as in Triage and Zzzap, installed only on `jmanuelrosa/homebrew-tap` with Contents and Pull requests write access.
 
-If the Homebrew job fails after GitHub publication, fix the cause and re-run only the failed jobs. Do not start a new release run with the same version.
+If the Homebrew job fails after GitHub publication, fix the cause and re-run only the failed jobs. Starting a new release will not retry the tap update for the published version.
 For recovery or a tag-push release, open a tap PR updating the formula's URL and SHA-256 together from the published release. Never move a tag or replace its assets to fix a formula.
 
 Rollback restores the command, not user state.
